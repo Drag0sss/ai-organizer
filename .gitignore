@@ -1,0 +1,6 @@
+watch-folder/
+watch-folder/
+venv/
+node_modules/
+__pycache__/
+.env
