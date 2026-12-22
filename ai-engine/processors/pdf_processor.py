@@ -1,5 +1,6 @@
-import fitz # PyMuPDF
+import fitz
 from .base_processor import FileProcessor
+
 
 class PDFProcessor(FileProcessor):
     def extract_text(self, file_path: str) -> str:

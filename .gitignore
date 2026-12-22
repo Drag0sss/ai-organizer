@@ -1,6 +1,11 @@
 watch-folder/
-watch-folder/
+organized_files/
+ai-engine/organized_files/
 venv/
+.venv/
 node_modules/
 __pycache__/
+*.pyc
 .env
+.DS_Store
+Thumbs.db

@@ -4,18 +4,22 @@ const path = require("path");
 const fs = require("fs");
 
 const watchFolder = path.resolve(__dirname, "../watch-folder");
+const apiUrl = process.env.AI_ENGINE_URL || "http://localhost:8000/analyze";
 
-console.log(`🚀 Sistemul de Organizare Universal pornit...`);
-console.log(`👀 Monitorizez: ${watchFolder}`);
+if (!fs.existsSync(watchFolder)) {
+  fs.mkdirSync(watchFolder, { recursive: true });
+}
 
-// Configurare Watcher
+console.log("AI Organizer watcher started.");
+console.log(`Monitoring directory: ${watchFolder}`);
+
 const watcher = chokidar.watch(watchFolder, {
-  ignored: /(^|[\/\\])\../, // ignoră fișierele ascunse
+  ignored: /(^|[\/\\])\../,
   persistent: true,
   ignoreInitial: true,
-  depth: 0, // CRITIC: prevenim buclele infinite când creăm sub-foldere
+  depth: 0,
   awaitWriteFinish: {
-    stabilityThreshold: 2000, // Am crescut la 2s pentru a permite PDF-urilor mari să se salveze complet
+    stabilityThreshold: 2000,
     pollInterval: 100,
   },
 });
@@ -24,33 +28,27 @@ watcher.on("add", async (filePath) => {
   const fileName = path.basename(filePath);
   const extension = path.extname(filePath).toLowerCase();
 
-  // Evităm procesarea fișierelor de sistem sau temporare dacă apar
   if (fileName === "Thumbs.db" || fileName === ".DS_Store") return;
 
-  console.log(`\n📄 Fișier detectat (${extension}): ${fileName}`);
+  console.log(`\nFile detected (${extension || "no-ext"}): ${fileName}`);
 
   try {
-    // Cerere către FastAPI (noul punct de intrare universal)
-    const response = await axios.post("http://localhost:8000/analyze", {
-      file_path: filePath, // Am schimbat din image_path în file_path pentru consistență OOP
+    const response = await axios.post(apiUrl, {
+      file_path: filePath,
     });
 
-    const categoria = response.data.categorie || "Unclassified";
-    console.log(`🤖 Clasificare AI: ${categoria}`);
+    const category = response.data.categorie || "Unclassified";
+    console.log(`AI classification: ${category}`);
 
-    // Logica de mutare
-    const targetDir = path.join(watchFolder, categoria);
+    const targetDir = path.join(watchFolder, category);
 
-    // Creăm folderul dacă nu există
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
 
     const newPath = path.join(targetDir, fileName);
 
-    // Mutare fișier cu mecanism de siguranță
     try {
-      // Dacă fișierul destinație există deja, adăugăm un timestamp să nu îl suprascriem
       let finalPath = newPath;
       if (fs.existsSync(newPath)) {
         const timestamp = Date.now();
@@ -58,20 +56,19 @@ watcher.on("add", async (filePath) => {
       }
 
       fs.renameSync(filePath, finalPath);
-      console.log(`✅ Organizat cu succes în: /${categoria}`);
+      console.log(`Moved to: /${category}`);
     } catch (moveErr) {
-      console.error(`❌ Eroare la mutarea fișierului: ${moveErr.message}`);
+      console.error(`Failed to move file: ${moveErr.message}`);
     }
   } catch (err) {
     if (err.code === "ECONNREFUSED") {
-      console.error("❌ Eroare: Serverul Python (FastAPI) nu este pornit!");
+      console.error("Error: Python AI Engine (FastAPI) is not running.");
     } else {
       console.error(
-        `⚠️ Eroare la procesare: ${err.response?.data?.detail || err.message}`,
+        `Processing error: ${err.response?.data?.detail || err.message}`,
       );
     }
   }
 });
 
-// Gestionare erori watcher
-watcher.on("error", (error) => console.log(`Watcher error: ${error}`));
+watcher.on("error", (error) => console.error(`Watcher error: ${error}`));

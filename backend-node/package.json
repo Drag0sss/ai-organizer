@@ -1,13 +1,18 @@
 {
   "name": "backend-node",
   "version": "1.0.0",
-  "description": "",
+  "description": "Event-driven filesystem watcher bridging local folders with the Python AI classification engine",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "ai",
+    "document-classification",
+    "file-watcher",
+    "chokidar"
+  ],
+  "author": "Dragos Ilies",
   "license": "ISC",
   "dependencies": {
     "axios": "^1.15.2",

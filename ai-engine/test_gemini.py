@@ -7,11 +7,10 @@ load_dotenv()
 client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
 
 try:
-    # Folosim exact numele care a aparut in lista ta de succes
     response = client.models.generate_content(
-        model="gemini-2.5-flash", 
-        contents="Salut! Acum ca te-am gasit, zi-mi 'Suntem online!'"
+        model="gemini-2.5-flash",
+        contents="Respond with 'Online' to confirm API connectivity.",
     )
-    print(f"✅ SUCCES: {response.text}")
+    print(f"SUCCESS: {response.text}")
 except Exception as e:
-    print(f"❌ Eroare la apel: {e}")
+    print(f"API call error: {e}")
