@@ -15,8 +15,12 @@ def main(page: ft.Page):
     file_picker = ft.FilePicker()
 
     log_list = ft.ListView(expand=True, spacing=6, auto_scroll=True)
-    status_text = ft.Text("Status: Stopped", color=ft.Colors.ORANGE_400, weight=ft.FontWeight.W_600)
-    folder_text = ft.Text("No folder selected", italic=True, color=ft.Colors.ON_SURFACE_VARIANT)
+    status_text = ft.Text(
+        "Status: Stopped", color=ft.Colors.ORANGE_400, weight=ft.FontWeight.W_600
+    )
+    folder_text = ft.Text(
+        "No folder selected", italic=True, color=ft.Colors.ON_SURFACE_VARIANT
+    )
 
     def logger(message):
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -36,10 +40,13 @@ def main(page: ft.Page):
             monitor = FolderMonitor(path, logger)
             monitor.start()
             state["monitor"] = monitor
+            organize_button.disabled = False
+            page.update()
         except Exception as ex:
             status_text.value = "Status: Error"
             status_text.color = ft.Colors.RED_400
             stop_button.disabled = True
+            organize_button.disabled = True
             logger(f"Failed to start monitor: {ex}")
             page.update()
 
@@ -58,6 +65,22 @@ def main(page: ft.Page):
 
         threading.Thread(target=start_monitor, args=(selected_path,), daemon=True).start()
 
+    def organize_existing(e):
+        monitor = state["monitor"]
+        if not monitor:
+            return
+
+        def run_batch():
+            organize_button.disabled = True
+            page.update()
+            try:
+                monitor.organize_existing()
+            finally:
+                organize_button.disabled = state["monitor"] is None
+                page.update()
+
+        threading.Thread(target=run_batch, daemon=True).start()
+
     def stop_monitoring(e):
         if state["monitor"]:
             try:
@@ -66,6 +89,7 @@ def main(page: ft.Page):
                 status_text.value = "Status: Stopped"
                 status_text.color = ft.Colors.ORANGE_400
                 stop_button.disabled = True
+                organize_button.disabled = True
                 logger("Monitoring stopped")
                 page.update()
             except Exception as ex:
@@ -75,6 +99,12 @@ def main(page: ft.Page):
         content="Select Folder",
         icon=ft.Icons.FOLDER_OPEN,
         on_click=select_folder,
+    )
+    organize_button = ft.Button(
+        content="Organize Existing",
+        icon=ft.Icons.AUTO_FIX_HIGH,
+        on_click=organize_existing,
+        disabled=True,
     )
     stop_button = ft.Button(
         content="Stop",
@@ -102,7 +132,7 @@ def main(page: ft.Page):
             ),
             padding=ft.Padding.only(bottom=16),
         ),
-        ft.Row([select_button, stop_button], spacing=12),
+        ft.Row([select_button, organize_button, stop_button], spacing=12),
         ft.Container(content=folder_text, padding=ft.Padding.only(top=8, bottom=4)),
         ft.Divider(height=20),
         ft.Row(

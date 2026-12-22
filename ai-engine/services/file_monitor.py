@@ -11,31 +11,55 @@ class FileHandler(FileSystemEventHandler):
         self.controller = controller
         self.log_callback = log_callback
 
+    def _wait_for_file_ready(self, file_path, timeout=5.0, interval=0.25):
+        deadline = time.time() + timeout
+        last_size = -1
+
+        while time.time() < deadline:
+            if not os.path.exists(file_path):
+                return False
+            try:
+                current_size = os.path.getsize(file_path)
+            except OSError:
+                time.sleep(interval)
+                continue
+
+            if current_size > 0 and current_size == last_size:
+                return True
+
+            last_size = current_size
+            time.sleep(interval)
+
+        return os.path.exists(file_path) and os.path.getsize(file_path) > 0
+
+    def process_path(self, file_path):
+        if not os.path.isfile(file_path):
+            return
+
+        file_name = os.path.basename(file_path)
+        if file_name in ("Thumbs.db", ".DS_Store") or file_name.startswith("."):
+            return
+
+        self.log_callback(f"Processing: {file_name}")
+        started_at = time.time()
+
+        try:
+            category = self.controller.process_file(file_path)
+            elapsed = time.time() - started_at
+            self.log_callback(f"AI Category: {category} ({elapsed:.1f}s)")
+            self.move_file(file_path, category)
+        except Exception as e:
+            self.log_callback(f"Error ({file_name}): {e}")
+
     def on_created(self, event):
         if event.is_directory:
             return
 
         file_path = event.src_path
-        time.sleep(2)
-
-        if not os.path.exists(file_path):
+        if not self._wait_for_file_ready(file_path):
             return
 
-        if os.path.getsize(file_path) == 0:
-            time.sleep(1)
-
-        if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
-            return
-
-        file_name = os.path.basename(file_path)
-        self.log_callback(f"Processing: {file_name}")
-
-        try:
-            category = self.controller.process_file(file_path)
-            self.log_callback(f"AI Category: {category}")
-            self.move_file(file_path, category)
-        except Exception as e:
-            self.log_callback(f"Error: {e}")
+        self.process_path(file_path)
 
     def move_file(self, src_path, category):
         base_dir = os.getcwd()
@@ -66,6 +90,20 @@ class FolderMonitor:
         self.observer.schedule(self.event_handler, self.path_to_watch, recursive=False)
         self.observer.start()
         self.log_callback(f"Monitoring started on: {self.path_to_watch}")
+
+    def organize_existing(self):
+        entries = [
+            os.path.join(self.path_to_watch, name)
+            for name in os.listdir(self.path_to_watch)
+        ]
+        files = [path for path in entries if os.path.isfile(path)]
+        if not files:
+            self.log_callback("No existing files to organize.")
+            return
+
+        self.log_callback(f"Organizing {len(files)} existing file(s)...")
+        for file_path in files:
+            self.event_handler.process_path(file_path)
 
     def stop(self):
         self.observer.stop()

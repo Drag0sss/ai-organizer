@@ -1,8 +1,8 @@
 # AI Smart Organizer
 
-An automated, real-time document classification and organization pipeline powered by **Google Gemini 2.5 Flash**, **EasyOCR**, and **PyMuPDF**.
+An automated, real-time document classification and organization pipeline powered by **Google Gemini 2.5 Flash**, **OpenCV**, **EasyOCR**, and **PyMuPDF**.
 
-AI Smart Organizer watches a target directory for incoming files, extracts textual content from PDFs, images, and text/source files, classifies each document into a predefined business or technical category, and moves it safely into its corresponding folder.
+AI Smart Organizer watches a target directory for incoming files (or batch-organizes existing ones), processes PDFs, Word documents, images/screenshots, and plain-text/source files, classifies each document into a predefined business or technical category, and moves it safely into its corresponding folder.
 
 ---
 
@@ -10,7 +10,7 @@ AI Smart Organizer watches a target directory for incoming files, extracts textu
 
 Handling mixed incoming documents (invoices, contracts, CVs, technical documentation, meeting notes, source code, and screenshots) manually is slow and error-prone. This project implements a modular **Intelligent Document Processing (IDP)** pipeline with two execution modes:
 
-1. **Standalone Desktop Application** (`Python` + `Flet` + `Watchdog`): A lightweight desktop UI to select any local folder, start/stop monitoring, and view live classification logs.
+1. **Standalone Desktop Application** (`Python` + `Flet` + `Watchdog`): A desktop UI to select any local folder, monitor incoming files in real time, batch-organize existing files on demand, and inspect live classification logs with latency timings.
 2. **Decoupled Event-Driven Service** (`Node.js` + `Chokidar` + `FastAPI`): A Node.js filesystem watcher that forwards newly written files over HTTP to a Python FastAPI classification service.
 
 ---
@@ -37,17 +37,20 @@ flowchart LR
 
     subgraph Extractors["Strategy Pattern: FileProcessor"]
         PDF["PDFProcessor<br/>(PyMuPDF)"]
-        IMG["ImageProcessor<br/>(EasyOCR + OpenCV)"]
+        DOCX["DocxProcessor<br/>(OpenXML ZIP/XML)"]
+        IMG["ImageProcessor<br/>(OpenCV + EasyOCR Fallback)"]
         TXT["TextProcessor<br/>(UTF-8 Reader)"]
     end
 
     CTRL --> PDF
+    CTRL --> DOCX
     CTRL --> IMG
     CTRL --> TXT
 
-    CLS["AIClassifier<br/>(Gemini 2.5 Flash + Guardrails)"]
+    CLS["AIClassifier<br/>(Gemini 2.5 Flash Vision + Text)"]
     PDF --> CLS
-    IMG --> CLS
+    DOCX --> CLS
+    IMG -- "Resized JPEG / OCR Fallback" --> CLS
     TXT --> CLS
 
     CLS --> MOVE["Collision-Safe File Routing<br/>(/Invoice, /Contract, /Resume_CV, ...)"]
@@ -57,16 +60,19 @@ flowchart LR
 
 ## Key Engineering Highlights
 
-- **Extensible Strategy Pattern (`FileProcessor` ABC)**: All format-specific extractors implement a common `extract_text(file_path: str) -> str` interface orchestrated by `DocumentController`. Supporting a new format (e.g., `.docx`, `.xlsx`) only requires registering a new processor.
-- **Lazy-Loaded Bilingual OCR (`en` + `ro`)**: `ImageProcessor` initializes `easyocr.Reader(['en', 'ro'])` lazily on the first image request and shares a single instance across `.png`, `.jpg`, and `.jpeg` extensions to minimize startup time and memory footprint. Images are decoded via `numpy.frombuffer` + `cv2.imdecode` to properly support Unicode and non-ASCII file paths on Windows.
-- **Hybrid Classification with Guardrails**:
-  - Fast-path validation rejects empty or near-empty inputs (`< 15` characters) directly to `Unclassified` without wasting LLM tokens.
-  - High-signal resume heuristic catches multi-keyword CV matches before invoking the API.
-  - LLM prompts cap context to 3,000 characters, sanitize response formatting, and enforce strict matching against an explicit category allowlist so unexpected model outputs never create arbitrary folders.
+- **Extensible Strategy Pattern (`FileProcessor` ABC)**: All format-specific extractors implement a common `extract_text(file_path: str) -> str` interface orchestrated by `DocumentController`. Supporting a new format only requires registering a new processor class.
+- **Low-Latency Multimodal Image Pipeline with Local OCR Fallback**:
+  - Incoming images are decoded via `numpy.frombuffer` + `cv2.imdecode` (safely supporting Unicode/non-ASCII file paths on Windows), downscaled to `max_dim=1280` with `cv2.INTER_AREA`, JPEG-compressed, and classified directly via **Gemini 2.5 Flash Multimodal Vision** in **~1–2 seconds** (compared to ~40–50s running local EasyOCR on CPU).
+  - If the vision API call fails, `DocumentController` automatically falls back to lazy-loaded, bilingual **EasyOCR (`en` + `ro`)** with GPU auto-detection and grayscale downscaling.
+- **Deterministic, Low-Latency LLM Guardrails**:
+  - Configured with `temperature=0.0` and `thinking_budget=0` for fast, repeatable single-label document routing.
+  - Fast-path validation routes empty or near-empty inputs (`< 15` characters) directly to `Unclassified` without wasting tokens, while a multi-keyword resume heuristic handles clear CVs before calling the API.
+  - Response normalization and strict allowlist matching guarantee unexpected LLM outputs never create arbitrary directories.
+- **Zero-Dependency `.docx` Extraction**: `DocxProcessor` parses Word OpenXML (`word/document.xml`) directly using Python's standard `zipfile` and `xml.etree.ElementTree` modules with full UTF-8/diacritic support.
 - **Resilient Filesystem Handling**:
-  - Write-stability debouncing (`awaitWriteFinish` in Chokidar and stability delays in Watchdog) prevents reading partially written large PDFs or images.
-  - Non-recursive directory watching (`depth: 0` / `recursive=False`) prevents infinite re-trigger loops when moving files into category subdirectories.
-  - Filename collisions are handled safely by prepending a millisecond timestamp rather than overwriting existing documents.
+  - Adaptive write-stability polling (`_wait_for_file_ready` in Watchdog and `awaitWriteFinish` in Chokidar) prevents reading partially written large files while avoiding unnecessary delays.
+  - Non-recursive watching (`depth: 0` / `recursive=False`) prevents infinite re-trigger loops when moving files into category subdirectories.
+  - Filename collisions are resolved safely by prepending a millisecond timestamp rather than overwriting existing files.
 
 ---
 
@@ -74,10 +80,11 @@ flowchart LR
 
 ### Input Formats
 
-| File Type | Extensions | Extraction Engine |
+| File Type | Extensions | Extraction / Processing Engine |
 | :--- | :--- | :--- |
 | **PDF Documents** | `.pdf` | PyMuPDF (`fitz`) |
-| **Images / Scans** | `.png`, `.jpg`, `.jpeg` | EasyOCR (`en`, `ro`) + OpenCV |
+| **Word Documents** | `.docx` | Standard-library OpenXML (`zipfile` + `ElementTree`) |
+| **Images / Scans** | `.png`, `.jpg`, `.jpeg` | OpenCV preprocessing + Gemini 2.5 Flash Vision (EasyOCR `en`/`ro` fallback) |
 | **Text & Source Code** | `.txt`, `.md`, `.py`, `.js`, `.ts`, `.json`, `.csv`, `.log`, `.c`, `.cpp`, `.h`, `.java`, `.html`, `.css`, `.sh`, `.sql`, `.xml`, `.yaml`, `.yml` | UTF-8 Stream Reader |
 | **Other Formats** | Any unregistered extension | Routed to `Unsupported_Format` |
 
@@ -97,10 +104,10 @@ flowchart LR
 
 ## Tech Stack
 
-- **AI & NLP**: Google GenAI SDK (`google-genai`), Gemini 2.5 Flash
-- **Document & Vision Processing**: PyMuPDF (`fitz`), EasyOCR, OpenCV (`opencv-python-headless`), NumPy
+- **AI & Multimodal Vision**: Google GenAI SDK (`google-genai`), Gemini 2.5 Flash
+- **Document & Image Processing**: PyMuPDF (`fitz`), OpenCV (`opencv-python-headless`), EasyOCR, NumPy
 - **Backend & API**: Python 3.10+, FastAPI, Uvicorn, Pydantic, Watchdog
-- **Desktop Interface**: Flet
+- **Desktop Interface**: Flet (0.80+)
 - **Event Watcher Service**: Node.js, Chokidar, Axios
 
 ---
@@ -113,13 +120,14 @@ ai-organizer/
 │   ├── processors/
 │   │   ├── __init__.py
 │   │   ├── base_processor.py       # Abstract FileProcessor interface
-│   │   ├── image_processor.py      # Lazy-loaded EasyOCR + OpenCV extractor
+│   │   ├── docx_processor.py       # Zero-dependency OpenXML .docx extractor
+│   │   ├── image_processor.py      # OpenCV resizer + lazy-loaded EasyOCR fallback
 │   │   ├── pdf_processor.py        # PyMuPDF text extractor
 │   │   └── text_processor.py       # Plain-text & source code reader
 │   ├── services/
 │   │   ├── __init__.py
-│   │   ├── ai_classifier.py        # Gemini 2.5 Flash classifier + guardrails
-│   │   └── file_monitor.py         # Watchdog filesystem monitor & router
+│   │   ├── ai_classifier.py        # Gemini 2.5 Flash (vision + text) + guardrails
+│   │   └── file_monitor.py         # Watchdog monitor, batch organizer & file router
 │   ├── api.py                      # FastAPI REST service (POST /analyze, GET /health)
 │   ├── controller.py               # DocumentController orchestrator
 │   ├── main.py                     # Flet desktop application entry point
@@ -140,7 +148,7 @@ ai-organizer/
 
 ### Prerequisites
 
-- **Python 3.10+**
+- **Python 3.10 – 3.12** (Python 3.12 recommended for `torch` / `easyocr` compatibility)
 - **Node.js 18+** (only required for Mode 2: Microservice Watcher)
 - A **Google Gemini API Key** ([Google AI Studio](https://aistudio.google.com/))
 
@@ -194,8 +202,8 @@ python main.py
 ```
 
 1. Click **Select Folder** to choose any directory to monitor.
-2. Drop PDFs, images, or text files into the selected folder.
-3. Track real-time extraction and classification in the **Activity Log**; organized files are placed under `ai-engine/organized_files/<Category>/`.
+2. Drop PDFs, `.docx` files, images, or text/code files into the selected folder — or click **Organize Existing** to batch-process files already in the directory.
+3. Track real-time extraction, classification, and latency in the **Activity Log**; organized files are placed under `ai-engine/organized_files/<Category>/`.
 
 ---
 
@@ -219,7 +227,7 @@ Drop files into the root `watch-folder/` directory (auto-created on startup). Cl
 #### API Reference
 
 - **`GET /health`** — Service health check (`{"status": "ok"}`).
-- **`POST /analyze`** — Extracts text from a local file path and returns its category:
+- **`POST /analyze`** — Extracts content from a local file path and returns its category:
 
 ```bash
 curl -X POST http://localhost:8000/analyze \
@@ -240,6 +248,6 @@ Response:
 ## Roadmap
 
 - **Structured LLM Outputs**: Return JSON payloads containing `category`, `confidence_score`, and extracted metadata (e.g., invoice date, vendor, contract parties) via Gemini structured output schemas.
-- **Additional Document Processors**: Add native `.docx` (`python-docx`) and `.xlsx` (`openpyxl`) extraction processors.
+- **Additional Office Processors**: Add `.xlsx` (`openpyxl`) and `.pptx` extraction processors.
 - **Privacy-First Local LLM Option**: Add an optional Ollama backend for processing sensitive legal or financial documents entirely on-premise without external API calls.
 - **Automated Testing & Containerization**: Add `pytest` unit/integration tests with mocked OCR/LLM responses and a `docker-compose.yml` setup for one-command microservice deployment.
