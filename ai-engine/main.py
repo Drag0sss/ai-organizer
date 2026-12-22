@@ -1,44 +1,62 @@
 import os
 import threading
+from datetime import datetime
 import flet as ft
 from services.file_monitor import FolderMonitor
 
 
 def main(page: ft.Page):
     page.title = "AI Smart Organizer"
-    page.padding = 20
+    page.padding = 24
+    page.window.width = 900
+    page.window.height = 640
 
     state = {"monitor": None}
+    file_picker = ft.FilePicker()
 
-    log_list = ft.ListView(expand=True, spacing=5, auto_scroll=True)
-    status_text = ft.Text("Status: Stopped", color="orange")
-    folder_text = ft.Text("No folder selected", italic=True)
+    log_list = ft.ListView(expand=True, spacing=6, auto_scroll=True)
+    status_text = ft.Text("Status: Stopped", color=ft.Colors.ORANGE_400, weight=ft.FontWeight.W_600)
+    folder_text = ft.Text("No folder selected", italic=True, color=ft.Colors.ON_SURFACE_VARIANT)
 
     def logger(message):
-        log_list.controls.append(ft.Text(str(message), size=12))
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        log_list.controls.append(
+            ft.Text(f"[{timestamp}] {message}", size=13, font_family="Consolas")
+        )
         page.update()
 
-    def on_folder_result(e):
-        if e.path:
-            if state["monitor"]:
-                try:
-                    state["monitor"].stop()
-                except Exception as ex:
-                    logger(f"Error stopping monitor: {ex}")
+    def start_monitor(path):
+        if state["monitor"]:
+            try:
+                state["monitor"].stop()
+            except Exception as ex:
+                logger(f"Error stopping monitor: {ex}")
 
-            folder_text.value = f"Folder: {e.path}"
-            status_text.value = "Status: ACTIVE"
-            status_text.color = "green"
-
-            state["monitor"] = FolderMonitor(e.path, logger)
-            threading.Thread(target=state["monitor"].start, daemon=True).start()
-
-            logger(f"Monitoring started on: {e.path}")
+        try:
+            monitor = FolderMonitor(path, logger)
+            monitor.start()
+            state["monitor"] = monitor
+        except Exception as ex:
+            status_text.value = "Status: Error"
+            status_text.color = ft.Colors.RED_400
+            stop_button.disabled = True
+            logger(f"Failed to start monitor: {ex}")
             page.update()
 
-    file_picker = ft.FilePicker()
-    file_picker.on_result = on_folder_result
-    page.overlay.append(file_picker)
+    async def select_folder(e):
+        selected_path = await file_picker.get_directory_path(
+            dialog_title="Select folder to monitor"
+        )
+        if not selected_path:
+            return
+
+        folder_text.value = f"Folder: {selected_path}"
+        status_text.value = "Status: ACTIVE"
+        status_text.color = ft.Colors.GREEN_400
+        stop_button.disabled = False
+        page.update()
+
+        threading.Thread(target=start_monitor, args=(selected_path,), daemon=True).start()
 
     def stop_monitoring(e):
         if state["monitor"]:
@@ -46,11 +64,24 @@ def main(page: ft.Page):
                 state["monitor"].stop()
                 state["monitor"] = None
                 status_text.value = "Status: Stopped"
-                status_text.color = "orange"
+                status_text.color = ft.Colors.ORANGE_400
+                stop_button.disabled = True
                 logger("Monitoring stopped")
                 page.update()
             except Exception as ex:
                 logger(f"Error stopping monitor: {ex}")
+
+    select_button = ft.Button(
+        content="Select Folder",
+        icon=ft.Icons.FOLDER_OPEN,
+        on_click=select_folder,
+    )
+    stop_button = ft.Button(
+        content="Stop",
+        icon=ft.Icons.STOP_CIRCLE,
+        on_click=stop_monitoring,
+        disabled=True,
+    )
 
     page.add(
         ft.Container(
@@ -62,53 +93,36 @@ def main(page: ft.Page):
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "Automated document classification with Gemini & OCR",
+                        "Automated document classification with Gemini 2.5 Flash & EasyOCR",
                         size=14,
-                        color="grey",
+                        color=ft.Colors.ON_SURFACE_VARIANT,
                     ),
-                ]
+                ],
+                spacing=4,
             ),
-            padding=ft.Padding(top=0, right=0, bottom=20, left=0),
+            padding=ft.Padding.only(bottom=16),
         ),
-        ft.Row(
-            [
-                ft.ElevatedButton(
-                    "Select Folder",
-                    on_click=lambda _: file_picker.get_directory_path(),
-                    icon=ft.Icons.FOLDER,
-                ),
-                ft.ElevatedButton(
-                    "Stop",
-                    on_click=stop_monitoring,
-                    icon=ft.Icons.STOP_CIRCLE,
-                ),
-            ],
-            spacing=10,
-        ),
-        folder_text,
+        ft.Row([select_button, stop_button], spacing=12),
+        ft.Container(content=folder_text, padding=ft.Padding.only(top=8, bottom=4)),
         ft.Divider(height=20),
         ft.Row(
             [
-                ft.Text("Activity Log:", weight=ft.FontWeight.BOLD),
+                ft.Text("Activity Log", size=15, weight=ft.FontWeight.BOLD),
                 status_text,
             ],
-            spacing=10,
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         ),
         ft.Container(
             content=log_list,
             expand=True,
-            border=ft.border.all(1, ft.Colors.GREY_400),
-            border_radius=5,
-            padding=10,
-            bgcolor=(
-                ft.Colors.GREY_900
-                if page.theme_mode == ft.ThemeMode.DARK
-                else ft.Colors.GREY_100
-            ),
+            border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
+            border_radius=8,
+            padding=14,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
         ),
     )
 
 
 if __name__ == "__main__":
     os.makedirs("organized_files", exist_ok=True)
-    ft.app(main)
+    ft.run(main)
